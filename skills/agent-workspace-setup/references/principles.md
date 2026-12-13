@@ -192,7 +192,7 @@ When files need sorting, the agent shows you two ways and you pick.
 - **Open and sort.** The agent opens the files in the folders you name and proposes a place for every file. It is cleaner and goes deeper. What it costs: the contents of those files go to your AI tool's service, a file kept only in the cloud is downloaded when it is opened, and it takes longer and uses more of your plan.
 - **Before you pick the second way, check your AI tool's privacy settings.** If it has a setting that lets your chats train its models, turn it off first, unless you are fine with these files being used that way. Either way, the contents are sent to the service to be read.
 - **What stays the same:** nothing moves before you approve it by number, and every move can be undone. Files whose names look like passwords, keys, identity papers or health records stay closed unless you name them. A private folder can't be picked.
-- **The limit you should know:** the skill's script can't stop an agent from opening a file. The rules tell it which files, and your AI tool's own permission prompts are the backstop. A smaller model follows such rules less closely.
+- **The limit you should know:** the skill's script can't stop an agent from opening a file. The rules tell it which files to open. A smaller model follows such rules less closely. To keep a folder closed for sure, add a rule that denies it in your AI tool's permission settings.
 - **If you don't choose,** the agent sorts by name.
 
 ## Review, by number
@@ -200,13 +200,13 @@ When files need sorting, the agent shows you two ways and you pick.
 - **"Review my workspace"** gives one numbered list of proposed changes: closed work to archive, Inbox items to file, hand-offs to tidy, questions only you can answer.
 - **You approve by number.** "Do 1 and 3" does those two and nothing else.
 - **Every move is logged** and can be undone, including an Inbox item filed into a work folder. The item is moved unopened.
-- **Before a hand-off is rewritten,** a copy of it is kept in `_workspace/snapshots/`. The agent rewrites a draft, the script prints the before and after, and the hand-off changes only after your OK.
+- **Before a hand-off is rewritten,** a copy of it is kept in `_workspace/snapshots/`. The agent rewrites a draft, the script prints the before and after, and after your OK the script writes the new hand-off. It refuses a draft that differs from what it printed.
 - **Structure changes go through the skill.** Agents never rename, move or archive a numbered folder by hand, because the number ledger and the move log would miss it.
 
 ## What the skill never does
 
-- It deletes nothing. If something should go, it tells you and you delete it.
-- It never overwrites a file. It creates new ones, keeps its own records, and refreshes the tables it owns in the map. After you update the skill and approve it, it adds new rules to the end of the home's `AGENTS.md`.
-- It never writes a file outside the AI home. An agent opens a document of yours when your work needs it and you pointed to it, or when you chose "open and sort" for its folder.
+- It deletes nothing of yours. If something should go, it tells you and you delete it.
+- It never overwrites a document of yours. Its own records and `STATUS.md` aside, it rewrites an existing file in two cases only, and keeps a copy of the old one first each time: a hand-off in a tidy-up, and a tool's personal instructions file when you connect or disconnect that tool. Beyond that it creates new files, adds and refreshes the tables it owns in the map, and in a tidy-up adds older log lines to the log file beside the hand-off. After you update the skill and approve it, it adds new rules to the end of the home's `AGENTS.md`.
+- It never writes a file beside the AI home. An agent opens a document of yours when your work needs it and you pointed to it, or when you chose "open and sort" for its folder.
 - It never touches a folder outside the AI home, unless you ask it to help organize your folders. Then it creates, renames and moves only the folders and files you approve by number, logs each change in the AI home, and can undo a rename, a move or a batch of files.
 - It never sends, posts, shares or pays.

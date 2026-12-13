@@ -44,7 +44,7 @@ The names in the example are made up. The groups shown are ours. When you name s
 
 **Cowork**
 
-1. Download `agent-workspace-setup-0.7.0.zip` from the [Releases page](https://github.com/dkaleganov/agent-workspace-setup/releases).
+1. Download `agent-workspace-setup-0.7.1.zip` from the [Releases page](https://github.com/dkaleganov/agent-workspace-setup/releases).
 2. In the Claude desktop app, open Customize, then Skills, and upload the ZIP.
 
 **Claude Code**
@@ -82,7 +82,7 @@ The next day, open a session in a project folder and say "Continue this project.
 ## What it promises
 
 - **A preview before every change.** Each command that writes has a dry run.
-- **No deleting, no overwriting.** The script creates new files and folders. It never deletes anything and never overwrites a file of yours. After you update the skill, it can add new rules to the end of your `AGENTS.md`, and only with your OK.
+- **No deleting, and your documents are never overwritten.** The script creates new files and folders and never deletes anything of yours. Its own records and `STATUS.md` aside, it rewrites an existing file in two cases only, and keeps a copy of the old one first each time: a hand-off in a tidy-up, and a tool's own instructions file when you connect or disconnect that tool. Beyond that it adds and refreshes the tables it owns in the map, and in a tidy-up adds older log lines to a log file beside the hand-off. After you update the skill, it can add new rules to the end of your `AGENTS.md`, and only with your OK.
 - **Every move can be undone.** A rename, a move or an archive is logged before it happens.
 - **Your documents stay where they are.** The workspace records where they live, and agents read them by path.
 - **Agent files live only in the AI home.** No hand-off, rules file or note is written into any other folder of yours.
@@ -106,7 +106,7 @@ What stays the same in both:
 - The plan is kept, so a long tidy-up can stop and go on in a later session.
 - If you don't choose, the agent sorts by name.
 
-One limit to know: the skill's script can't stop an agent from opening a file. The rules tell it which files, and your AI tool's own permission prompts are the backstop. A smaller model follows such rules less closely.
+One limit to know: the skill's script can't stop an agent from opening a file. The rules tell it which files to open. A smaller model follows such rules less closely. To keep a folder closed for sure, add a rule that denies it in your AI tool's permission settings.
 
 ## How the numbering works
 
@@ -163,9 +163,11 @@ What no check will catch:
 | The daily check as a scheduled task | One scheduled run in the Claude desktop app, on version 0.4.0 | macOS |
 | Codex | One hands-on run, on version 0.1.0 | macOS |
 | Cowork | One hands-on run on Sonnet, on version 0.1.0 | macOS |
-| The script alone | 209 unit tests | macOS, Linux and Windows, on Python 3.9 and later |
+| The script alone | 242 unit tests | macOS, Linux and Windows, on Python 3.9 and later |
 
-What the latest runs showed, on version 0.7.0: 60 runs and 1,281 checks, and none failed.
+Version 0.7.1 fixes the script and a few lines of text, and was checked with the unit tests, not with new model runs.
+
+What the latest model runs showed, on version 0.7.0: 60 runs and 1,281 checks, and none failed.
 
 - **Sonnet:** all fifteen scenarios passed.
 - **Haiku:** all fifteen scenarios passed three times out of three.
@@ -181,11 +183,11 @@ What the latest runs showed, on version 0.7.0: 60 runs and 1,281 checks, and non
   - In the 0.6.0 runs Haiku overlooked a work folder it was asked to archive, and made a second folder for work that already had one. The check and the list of groups now name every work folder, and adding a folder with a similar name gets a question first.
   - Before that, Haiku listed folders with a plain command before using the skill, and once opened a file whose name looked sensitive. The rules now send every look at your folders through the skill. Only the script states the two ways to sort a messy folder, and it refuses to record a pick until it has printed what each way costs and the notice about model training.
 
-A smaller model follows the rules less closely. The script's refusals and your tool's own permission prompts are the backstop.
+A smaller model follows the rules less closely. The rules tell an agent which files to open, and the script's refusals are the backstop for what the script does. To keep a folder closed for sure, add a rule that denies it in your AI tool's permission settings.
 
 Not tested yet: Claude chat, Cowork on a folder inside a cloud-synced drive, Cowork or Codex on Windows, and the folder help on a real drive with thousands of files. Everything added since 0.1.0 has been tested with Claude Code only.
 
-This is version 0.7.0. Try it on a test folder first.
+This is version 0.7.1. Try it on a test folder first.
 
 ## Where the ideas come from
 

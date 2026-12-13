@@ -2,15 +2,15 @@
 name: agent-workspace-setup
 description: >-
   Set up and keep a numbered AI agent workspace: plain folders the person owns, with a short hand-off file in
-  each piece of work, so any agent session in any tool picks up where the last one stopped. Use when the user
+  each piece of work, so any agent session in any tool picks up where the last one stopped. Not for code
+  repositories or for writing a project's content. Use when the user
   asks to "set up my workspace", "set up an AI workspace", "organize my AI folders", "start a project folder",
   "add a project", "check my workspace", "tidy up my workspace", "brief me", "where does everything stand",
   "rename this project", "archive this project", "undo that move", "connect Codex", "upgrade my workspace",
   "review my workspace", "sort my Inbox", "add a group", "rethink my groups", "organize my folders", "sort this messy folder",
   "set up a daily check", "set up my routines", or asks what a
   workspace file is for. Modes: set up new, bring in folders, upkeep (check, new work, groups, rename, move, archive,
-  restore, undo, reconcile, upgrade), review and tidy, organize folders, brief me, routines, connect tools, explain. Not
-  for code repositories or for writing a project's content.
+  restore, undo, reconcile, upgrade), review and tidy, organize folders, brief me, routines, connect tools, explain.
 license: MIT. The full text is in LICENSE.txt.
 compatibility: Works with any agent that can read and write local files, such as Claude Code, Codex and Cowork. The script needs Python 3.9 or later (standard library only). Without Python, or in a chat app, follow "Without the script" in references/modes.md.
 ---
@@ -26,7 +26,7 @@ Keeps work in plain numbered folders so chats are disposable. Every piece of wor
 1. **Files are the memory.** Each work folder has a `HANDOFF.md` the agent reads first and updates when a task is done.
 2. **One AI home, numbered.** The home takes a ten the owner picks; 90 is only the suggestion. Inside it: an Inbox and groups fitted to the owner's work; ours are Projects, Areas and Data. Closed work goes into `_Archive` inside its own group.
 3. **The script gives every number.** A work folder such as `91.01_Name` keeps its number for good. Never number a folder by hand.
-4. **Documents stay where they are.** Existing folders are read by path. Agent files live only in the AI home, and no file is ever written outside it. Folders and files outside it are moved only when the owner asks for help organizing them, and only the changes they approve by number.
+4. **Documents stay where they are.** Existing folders are read by path. Agent files live only in the AI home, and no file is ever written beside it. Folders and files outside it are moved only when the owner asks for help organizing them, and only the changes they approve by number.
 5. **Agents draft, the owner decides.** Nothing is sent, shared, moved or deleted without the owner's OK for that action.
 6. **Keep it light.** Every work folder starts with the same six small files. Start with one project.
 
@@ -110,7 +110,7 @@ A folder already inside the AI home: `adopt "<folder>" --kind project|area|data 
 - **Rename, change group, archive, restore:** `rename <number> "<New title>"`, `move <number> --to area`, `archive <number>`, `restore <number>`. Always `--dry-run` first. The folder keeps its number. `archive` moves it into `_Archive` inside its own group. Don't work in an archived folder: restore it first.
 - **Undo:** `undo` reverses the last of those. If it refuses, both folders are left as they are. Tell the owner why.
 - **The script stops because its records and the folders disagree:** run `reconcile`, show what it proposes, and run it with `--apply` after the OK. When two folders have the same number, the owner picks which one keeps it.
-- **Content findings** (headings, links, a missing field): edit the file after re-reading it, with the owner's OK. The script never edits a hand-off.
+- **Content findings** (headings, links, a missing field): edit the file after re-reading it, with the owner's OK. Only `tidy` writes over a hand-off.
 - **After the skill was updated** (`check` says so): `upgrade --dry-run`. Tell the owner what's new, and show the exact text it would add to the home's `AGENTS.md`. Run it for real after the OK.
 
 ## Review and tidy
@@ -158,6 +158,13 @@ A run reads and reports, and never edits the owner's files. `routine status`, `r
 
 Answer in plain words from [principles.md](references/principles.md): what each file is for, why folders are numbered, why the script refused. [modes.md](references/modes.md) lists every check finding and its fix.
 
+## Before you finish
+
+- `check` shows no new errors.
+- Every change was previewed and approved. Outside the AI home, nothing was touched but the folders and files the owner approved by number, and a file was opened only where they chose "open and sort".
+- The hand-off says what changed and what's next.
+- The owner knows which files changed and how to undo a move.
+
 ## Commands
 
 | Command | Does | Changes files |
@@ -183,10 +190,3 @@ Answer in plain words from [principles.md](references/principles.md): what each 
 | `reconcile [--apply] [--keep N=KEY] [--floor G=C]` | Proposes how to bring the records back in line | Only with `--apply` |
 | `upgrade [--dry-run]` | After a skill update: says what's new, and adds new rules to the home's `AGENTS.md` | A section at the end of that file, and `BRIEF.md` if missing |
 | `routine plan`, `run`, `status`, `record`, `switch`, `remove`, `offer` | The optional scheduled check | `STATUS.md`, its records and the settings. `plan` and `status` write nothing |
-
-## Before you finish
-
-- `check` shows no new errors.
-- Every change was previewed and approved. Outside the AI home, nothing was touched but the folders and files the owner approved by number, and a file was opened only where they chose "open and sort".
-- The hand-off says what changed and what's next.
-- The owner knows which files changed and how to undo a move.

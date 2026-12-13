@@ -364,7 +364,7 @@ When a folder has no key in its hand-off, the proposal names a key. Add that `**
 1. Create the home folder, `_workspace/`, and the group folders, numbered from the home's ten. Ours: +0 Inbox, +1 Projects, +2 Areas, +5 Data. The owner's own: +0 Inbox, then +1, +2 and so on in the order they listed them, up to +8.
 2. Write `_workspace/settings.json`:
    ```json
-   {"version": 1, "skill_version": "0.7.0", "owner": "<name>", "home_number": 90, "separator": "_",
+   {"version": 1, "skill_version": "0.7.1", "owner": "<name>", "home_number": 90, "separator": "_",
     "handoff_file": "HANDOFF.md", "private": [], "documents": [], "tools": [], "stale_after_days": 30, "suppress": []}
    ```
 3. For each file, copy the matching template from `assets/templates`, replace every `{{PLACEHOLDER}}`, and show it before writing it.

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.1
+
+A fix release. No new command, rule or question, and no workspace needs an upgrade.
+
+- **A tidy-up keeps the old hand-off.** Right before it writes the new hand-off, the script now makes sure a copy of the old one is kept. Before, a copy existed only when the agent had made one first. If the copy can't be kept, the hand-off and its draft stay as they were.
+- **A dry run changes nothing.** Some steps of "organize my folders" wrote to the workspace's own records during a dry run. They no longer do.
+- **Linked folders are left alone.** A file reached through a linked folder could be moved, even when the link pointed outside your work folder. Now nothing reached through a link is moved, and nothing is moved into one. Undo follows the same rule.
+- **The brief says what it left out.** When more than ten things need attention, it shows ten and says how many more there are.
+- **Five writes no longer lose a file.** These are the settings, a scheduled check's status file and its record of findings, the kept plan for organizing folders, the log file beside a hand-off, and the draft that `snapshot` makes. Each used to go through a fixed temporary name beside its file, so a file already at that name was lost, and a link there sent the write somewhere else. Now each write makes a new file of its own, reads it back and moves it into place.
+- **The docs say what the script really does.** They no longer say it never overwrites a file. They name the two files it rewrites, a hand-off in a tidy-up and a tool's personal instructions file when you connect or disconnect that tool, and say a copy of each is kept first. They also say how to keep a folder closed with your AI tool's permission settings.
+
+Still open, for a later version: a few writes follow a link if the file they write is one, and change the file the link points to. They are the home's `README.md` (its map and its "Your folders" table), a tool's personal instructions file (`connect`) and the home's `AGENTS.md` (`upgrade`). Also, a stale lock file is removed through a link at its name, and a run that is killed can leave one temporary file behind.
+
 ## 0.7.0
 
 One new command for agents, `tidy`. What you say stays the same, and no workspace needs an upgrade.

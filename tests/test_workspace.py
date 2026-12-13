@@ -50,6 +50,38 @@ def manifest(root):
     return found
 
 
+class Blind:
+    """A module as the script sees it, with some names changed. Everything else is the real thing."""
+
+    def __init__(self, real, **changed):
+        self.__dict__.update(changed, real=real)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+class Short:
+    """A file that takes only the start of what is written to it: a write that comes up short, with no error."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()
+        return False
+
+    def write(self, body):
+        self.handle.write(body[:20])
+
+
+def no_link_shows():
+    """The os module for the script, with no link showing as one: the way a junction on Windows doesn't."""
+    return Blind(os, path=Blind(os.path, islink=lambda path: False))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="aws-test-")).resolve()
@@ -1258,6 +1290,41 @@ class UpgradeAndBriefTests(Base):
         self.assertIn("## Not covered by this brief", output)
         self.assertIn("Everything outside the workspace", output)
 
+    def test_the_brief_says_how_many_findings_it_left_out(self):
+        for letter in "abcdefghi":
+            code, output = run("new", "--home", self.home, "--title", "Client %s" % letter, "--kind", "project")
+            self.assertEqual(code, 0, output)
+        handoffs = sorted(self.home.glob("9*/*/HANDOFF.md"))
+        self.assertEqual(len(handoffs), 11)
+        settings = self.settings()
+        settings["suppress"] = ["LNK001:README.md"]     # the map's link to each hand-off is quieted, so a folder counts once
+        self.settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+        def brief():
+            wanted = [finding for finding in self.check()[1]["findings"]
+                      if finding["rule"] in ws.BRIEF_RULES or finding["severity"] == "error"]
+            code, output = run("check", "--brief", "--home", self.home)
+            listed = output.split("## Needs attention")[1].split("## Not covered by this brief")[0].strip().splitlines()
+            return len(wanted), listed
+
+        for path in handoffs[:10]:
+            path.unlink()
+        count, listed = brief()
+        self.assertEqual(count, 10)
+        self.assertEqual(len(listed), 10, listed)                               # ten fit, and no line says there are more
+        self.assertTrue(all(line.endswith("There is no HANDOFF.md here.") for line in listed), listed)
+        handoffs[10].unlink()
+        count, listed = brief()
+        self.assertEqual(count, 11)
+        self.assertEqual(len(listed), 11, listed)                               # ten findings, then one line for the rest
+        self.assertTrue(all(line.endswith("There is no HANDOFF.md here.") for line in listed[:10]), listed)
+        self.assertEqual(listed[10], "- And 1 more. Run check for all of them.")
+        settings["suppress"] = []
+        self.settings_path.write_text(json.dumps(settings), encoding="utf-8")
+        count, listed = brief()                                                 # the map's eleven dead links count again
+        self.assertEqual(count, 22)
+        self.assertEqual(listed[10:], ["- And 12 more. Run check for all of them."])
+
     def test_work_with_no_next_action_is_named(self):
         self.assertNotIn("HND009", self.rules())
         self.set_next_actions("1. None yet.")
@@ -1808,6 +1875,69 @@ class LayoutTests(Base):
         os.remove(str(saved))
         self.assertEqual(before, manifest(self.tmp))
 
+    def test_a_dry_run_of_the_two_ways_records_nothing(self):
+        before = manifest(self.tmp)
+        code, output = self.layout("ways", "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest(self.tmp), before)
+        self.assertIn("**2. Open and sort.**", output)                          # it prints what the real run prints
+        self.assertIn("(dry run): nothing was recorded", output)
+        self.assertIn("Run layout ways without --dry-run", output)
+        self.assertEqual(ws.read_layout(ws.Home(self.home)), [])
+        code, output = self.layout("choose", "--how", "open", "--folder", "Old stuff")
+        self.assertEqual(code, 1, output)                                       # so a pick is still refused: nothing shows the owner saw the ways
+        self.assertIn("hasn't printed them in this tidy-up", output)
+        self.assertEqual(manifest(self.tmp), before)
+
+    def test_a_dry_run_of_the_owners_pick_records_nothing(self):
+        code, output = self.layout("ways")
+        self.assertEqual(code, 0, output)
+        before = manifest(self.tmp)
+        for argv, picked in ((["--how", "open", "--folder", "Old stuff"], "open and sort"), (["--how", "names"], "by name, with the owner")):
+            code, output = self.layout("choose", *argv, "--dry-run")
+            self.assertEqual(code, 0, output)
+            self.assertEqual(manifest(self.tmp), before)
+            self.assertIn("(dry run): nothing was recorded", output)
+            self.assertIn("The pick that would be recorded: %s." % picked, output)
+            self.assertNotIn("# Recorded", output)
+            self.assertIn("run the same command without --dry-run", output)
+        self.assertEqual([entry["op"] for entry in ws.read_layout(ws.Home(self.home))], ["ways"])
+        code, output = self.layout("look", "--inside", "Old stuff", "--files")
+        self.assertIn("No file here may be opened.", output)                    # no pick is on record
+        code, output = self.layout("choose", "--how", "open", "--dry-run")
+        self.assertEqual(code, 1, output)                                       # what the real run refuses, the dry run refuses
+        self.assertIn("covers only the folders the owner names", output)
+        self.assertEqual(manifest(self.tmp), before)
+
+    def test_a_dry_run_of_the_plan_keeps_no_plan(self):
+        saved = self.home / "_workspace" / "layout-plan.json"
+        changes = self.changes()
+        before = manifest(self.tmp)
+        code, output = self.layout("plan", "--changes", changes, "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest(self.tmp), before)
+        self.assertFalse(saved.exists())
+        self.assertIn("# Layout plan (dry run): nothing was changed", output)
+        self.assertIn("1. Create `00_Inbox/`.", output)                         # the same numbered list as the real run
+        self.assertIn("6. Move `loose.txt`  →  `00_Inbox/loose.txt`.", output)
+        self.assertIn("This was a dry run: nothing was recorded, and this plan isn't kept.", output)
+        self.assertNotIn("This plan is kept", output)
+        self.assertIn("Run the same command without --dry-run", output)
+        code, output = self.layout("apply", "--only", "1")
+        self.assertEqual(code, 1, output)                                       # nothing to apply: no plan was kept
+        self.assertIn("There is no saved plan to apply.", output)
+        # A plan that was kept earlier stays exactly as it is.
+        code, output = self.layout("plan", "--changes", self.changes([{"create": "00_Inbox"}]))
+        self.assertEqual(code, 0, output)
+        self.assertIn("This plan is kept in the AI home's records", output)
+        other = self.changes([{"create": "10_Other"}])
+        before = manifest(self.tmp)
+        code, output = self.layout("plan", "--changes", other, "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertIn("1. Create `10_Other/`.", output)
+        self.assertEqual(manifest(self.tmp), before)
+        self.assertIn('"create": "00_Inbox"', saved.read_text(encoding="utf-8"))
+
     def test_apply_does_only_the_approved_numbers_and_every_file_keeps_its_hash(self):
         files, folders = self.outside()
         home_before = manifest(self.home)
@@ -1977,6 +2107,267 @@ class LayoutTests(Base):
                                                                     {"rename": "Documents", "to": "20_Documents"}]))
         self.assertIn("`Shortcut` is a link. Links are never moved", plan)
         self.assertIn("2. Rename `Documents/`  →  `20_Documents/`.", plan)  # an ordinary folder in a drive, whatever its name
+
+    def link(self, name, target):
+        """A linked folder in the work folder. Where the system doesn't allow links, the test is skipped."""
+        try:
+            os.symlink(str(target), str(self.drive / name), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system doesn't allow links here")
+
+    def elsewhere(self):
+        """A folder outside the work folder, with a file and a folder in it."""
+        folder = self.tmp / "Elsewhere"
+        (folder / "sub").mkdir(parents=True)
+        (folder / "outside.txt").write_text("OUTSIDE-CANARY", encoding="utf-8")
+        (folder / "sub" / "deep.txt").write_text("deep", encoding="utf-8")
+        return folder
+
+    def beside(self):
+        """Every file and folder in the temp tree but the AI home: the work folder, and what lies outside it."""
+        home = os.path.relpath(str(self.home), str(self.tmp))
+        return {path: digest for path, digest in manifest(self.tmp).items()
+                if path != "changes.json" and path.rstrip("/") != home and not path.startswith(home + os.sep)}
+
+    def never_done(self, change, reason):
+        """The plan calls this change not possible and says why. Apply leaves it, and nothing outside the home changes."""
+        before = self.beside()
+        code, plan = self.layout("plan", "--changes", self.changes([change]))
+        self.assertEqual(code, 0, plan)
+        line = next(line for line in plan.splitlines() if line.startswith("1. "))
+        self.assertTrue(line.startswith("1. Not possible:"), line)
+        self.assertIn(reason, line)
+        code, output = self.layout("apply", "--only", "1")
+        self.assertEqual(code, 1, output)
+        self.assertIn("1. Not done:", output)
+        self.assertEqual(self.beside(), before)
+
+    def test_a_file_behind_a_link_that_points_outside_is_never_moved(self):
+        outside = self.elsewhere()
+        self.link("Linked", outside)
+        self.never_done({"files": ["Linked/outside.txt"], "into": "Old stuff"},
+                        "None of its files can move. `Linked/outside.txt`: is inside `Linked`, which is a link. "
+                        "Nothing inside a link is changed.")
+        self.never_done({"files": ["Linked/sub/deep.txt", "loose.txt"], "into": "Linked/sub"}, "`Linked/sub` is inside `Linked`, which is a link")
+        self.assertEqual((outside / "outside.txt").read_text(encoding="utf-8"), "OUTSIDE-CANARY")
+        self.assertFalse((self.drive / "Old stuff" / "outside.txt").exists())
+        # A batch moves the files it may move, and leaves the one behind the link.
+        code, plan = self.layout("plan", "--changes", self.changes([{"files": ["Linked/outside.txt", "loose.txt"], "into": "Old stuff"}]))
+        self.assertIn("1. Move 1 file into `Old stuff/`:", plan)
+        self.assertIn("Left where it is: `Linked/outside.txt` (is inside `Linked`, which is a link. Nothing inside a link is changed).", plan)
+        code, output = self.layout("apply", "--only", "1")
+        self.assertEqual(code, 0, output)
+        self.assertTrue((self.drive / "Old stuff" / "loose.txt").is_file())
+        self.assertEqual((outside / "outside.txt").read_text(encoding="utf-8"), "OUTSIDE-CANARY")
+
+    def test_a_file_behind_a_link_to_another_folder_here_is_never_moved(self):
+        self.link("Linked", self.drive / "Client work")
+        self.never_done({"files": ["Linked/Acme/notes.txt"], "into": "Old stuff"},
+                        "`Linked/Acme/notes.txt`: is inside `Linked`, which is a link")
+        self.assertTrue((self.drive / "Client work" / "Acme" / "notes.txt").is_file())
+        self.link("Way in", self.drive / "Private")                             # a link is no way around a private folder
+        self.never_done({"files": ["Way in/secret.txt"], "into": "Old stuff"}, "is inside `Way in`, which is a link")
+        self.assertEqual((self.drive / "Private" / "secret.txt").read_text(encoding="utf-8"), "SECRET-CANARY")
+
+    def test_nothing_is_moved_into_a_linked_folder(self):
+        outside = self.elsewhere()
+        self.link("Linked", outside)
+        reason = "`Linked/sub` is inside `Linked`, which is a link. Nothing inside a link is changed"
+        self.never_done({"files": ["loose.txt"], "into": "Linked/sub"}, reason)
+        self.never_done({"sweep": "Linked/sub"}, reason)
+        self.assertTrue((self.drive / "loose.txt").is_file())
+        self.assertEqual(sorted(path.name for path in (outside / "sub").iterdir()), ["deep.txt"])
+        self.layout("ways")
+        code, output = self.layout("choose", "--how", "open", "--folder", "Linked/sub")
+        self.assertEqual(code, 1, output)                                       # nor may the files in it be opened and sorted
+        self.assertIn(reason, output)
+
+    def test_nothing_is_created_moved_or_renamed_inside_a_linked_folder(self):
+        outside = self.elsewhere()
+        self.link("Linked", outside)
+        self.never_done({"create": "Linked/New"}, "`Linked/New` is inside `Linked`, which is a link")
+        self.never_done({"move": "Linked/sub", "into": "Old stuff"}, "`Linked/sub` is inside `Linked`, which is a link")
+        self.never_done({"rename": "Linked/sub", "to": "41_Sub"}, "`Linked/sub` is inside `Linked`, which is a link")
+        self.assertEqual(sorted(path.name for path in outside.iterdir()), ["outside.txt", "sub"])
+        self.assertFalse((self.drive / "Old stuff" / "sub").exists())
+
+    def test_a_link_that_appears_after_the_plan_stops_the_apply(self):
+        outside = self.elsewhere()
+        (self.drive / "Papers").mkdir()
+        (self.drive / "Papers" / "outside.txt").write_text("inside", encoding="utf-8")
+        code, plan = self.layout("plan", "--changes", self.changes([{"files": ["Papers/outside.txt"], "into": "Old stuff"}]))
+        self.assertIn("1. Move 1 file into `Old stuff/`:", plan)               # an ordinary folder: the plan takes it
+        (self.drive / "Papers").rename(self.drive / "Papers kept")
+        self.link("Papers", outside)                                            # the same name now leads outside
+        before = self.beside()
+        code, output = self.layout("apply", "--only", "1")
+        self.assertEqual(code, 1, output)
+        self.assertIn("1. Not done:", output)
+        self.assertIn("`Papers/outside.txt`: is inside `Papers`, which is a link", output)
+        self.assertEqual(self.beside(), before)
+        # The same holds for a link that appears while the apply runs, after its own check.
+        os.remove(str(self.drive / "Papers"))
+        (self.drive / "Papers kept").rename(self.drive / "Papers")
+        real_settle = ws.settle_layout
+
+        def swap(home, base):
+            (self.drive / "Papers").rename(self.drive / "Papers kept")
+            os.symlink(str(outside), str(self.drive / "Papers"), target_is_directory=True)
+            return real_settle(home, base)
+
+        ws.settle_layout = swap
+        try:
+            code, output = self.layout("apply", "--only", "1")
+        finally:
+            ws.settle_layout = real_settle
+        self.assertEqual(code, 1, output)
+        self.assertIn("`Papers/outside.txt` (it changed since the plan was checked)", output)
+        self.assertEqual(self.beside(), before)
+        self.assertEqual((outside / "outside.txt").read_text(encoding="utf-8"), "OUTSIDE-CANARY")
+
+    def test_a_place_that_really_lies_outside_the_work_folder_is_refused(self):
+        outside = self.elsewhere()
+        self.link("Linked", outside)
+        before = self.beside()
+        ws.os = no_link_shows()                                                 # a way out that doesn't show as a link
+        try:
+            self.never_done({"files": ["Linked/outside.txt"], "into": "Old stuff"},
+                            "`Linked/outside.txt`: leads outside the work folder, so it is left alone")
+            self.never_done({"files": ["loose.txt"], "into": "Linked/sub"}, "`Linked/sub` leads outside the work folder")
+        finally:
+            ws.os = os
+        self.assertEqual(self.beside(), before)
+
+    def stop_halfway(self, number, moved):
+        """An apply that stops in the middle of one change: the log holds it as pending, and nothing settles it."""
+        real_rename = os.rename
+
+        def cut(source, target, *args, **kwargs):
+            if moved:
+                real_rename(source, target, *args, **kwargs)                   # on disk it happened, and the log never heard
+            raise RuntimeError("the power went")
+
+        os.rename = cut
+        try:
+            code, output = self.layout("apply", "--only", number)
+        finally:
+            os.rename = real_rename
+        self.assertEqual(code, 2, output)
+        self.assertEqual(ws.read_layout(ws.Home(self.home))[-1]["state"], "pending")
+
+    def tidy_up_left_open(self):
+        """A tidy-up in the middle: the two ways shown, a plan kept, one change done, and an apply that stopped halfway."""
+        changes = self.changes([{"rename": "Old stuff", "to": "80_Old"}, {"create": "00_Inbox"},
+                                {"files": ["loose.txt"], "into": "Documents"}, {"rename": "Documents", "to": "20_Documents"}])
+        for argv in (["ways"], ["plan", "--changes", changes], ["apply", "--only", "1"]):
+            code, output = self.layout(*argv)
+            self.assertEqual(code, 0, output)
+        self.stop_halfway("3", moved=True)
+        self.assertTrue((self.drive / "Documents" / "loose.txt").is_file())
+        return changes
+
+    def test_a_dry_run_of_undo_writes_nothing_after_an_apply_that_stopped_halfway(self):
+        self.tidy_up_left_open()
+        before = manifest(self.tmp)
+        code, preview = self.layout("undo", "--dry-run")
+        self.assertEqual(code, 0, preview)
+        self.assertEqual(manifest(self.tmp), before)
+        self.assertIn("# Layout undo (dry run): nothing was changed", preview)
+        self.assertIn("`Documents/loose.txt`  →  `loose.txt`", preview)        # the batch that stopped halfway did move its file
+        code, output = self.layout("undo")
+        self.assertEqual(code, 0, output)                                       # and the real undo puts back what the dry run showed
+        self.assertIn("`Documents/loose.txt`  →  `loose.txt`", output)
+        self.assertTrue((self.drive / "loose.txt").is_file())
+        # A change that stopped before it reached the disk is no change: the dry run shows the one before it.
+        self.stop_halfway("3", moved=False)
+        before = manifest(self.tmp)
+        code, preview = self.layout("undo", "--dry-run")
+        self.assertEqual(code, 0, preview)
+        self.assertEqual(manifest(self.tmp), before)
+        self.assertIn("`80_Old/`  →  `Old stuff/`", preview)
+        code, output = self.layout("undo")
+        self.assertEqual(code, 0, output)
+        self.assertIn("`80_Old/`  →  `Old stuff/`", output)
+
+    def test_no_dry_run_of_a_layout_action_writes_anything(self):
+        changes = self.tidy_up_left_open()
+        for argv in (["look"], ["look", "--inside", "Documents", "--files"], ["ways"], ["choose", "--how", "names"],
+                     ["choose", "--how", "open", "--folder", "Documents"], ["plan", "--changes", changes], ["plan"],
+                     ["apply", "--only", "2"], ["apply", "--changes", changes, "--only", "2"], ["undo"], ["keep", "Documents"]):
+            with self.subTest(action=" ".join(str(arg) for arg in argv if arg is not changes)):
+                before = manifest(self.tmp)
+                code, output = self.layout(*argv, "--dry-run")
+                self.assertEqual(code, 0, output)
+                self.assertEqual(manifest(self.tmp), before)
+
+    def test_undo_puts_no_file_back_through_a_link(self):
+        outside = self.elsewhere()
+        (self.drive / "Papers").mkdir()
+        (self.drive / "Papers" / "a.txt").write_text("a", encoding="utf-8")
+        code, output = self.layout("apply", "--changes", self.changes([{"files": ["Papers/a.txt"], "into": "Old stuff"}]), "--only", "1")
+        self.assertEqual(code, 0, output)
+        (self.drive / "Papers").rename(self.drive / "Papers kept")
+        self.link("Papers", outside)                                            # the folder the file came from now leads outside
+        before = self.beside()
+        for extra in (["--dry-run"], []):
+            code, output = self.layout("undo", *extra)
+            self.assertEqual(code, 1, output)
+            self.assertIn("The last batch of files can't be undone, so every file was left where it is:", output)
+            self.assertIn("- `Old stuff/a.txt`: its old place, `Papers/a.txt`, is inside `Papers`, which is a link.", output)
+            self.assertEqual(self.beside(), before)
+        self.assertTrue((self.drive / "Old stuff" / "a.txt").is_file())         # the file is still where the batch put it
+        self.assertEqual(sorted(path.name for path in outside.iterdir()), ["outside.txt", "sub"])     # and nothing appeared outside
+        # The other way round: the folder the file is in now leads outside.
+        os.remove(str(self.drive / "Papers"))
+        (self.drive / "Papers kept").rename(self.drive / "Papers")
+        away = self.tmp / "Moved away"
+        (self.drive / "Old stuff").rename(away)
+        self.link("Old stuff", away)
+        before = self.beside()
+        code, output = self.layout("undo")
+        self.assertEqual(code, 1, output)
+        self.assertIn("- `Old stuff/a.txt`: it is inside `Old stuff`, which is a link.", output)
+        self.assertEqual(self.beside(), before)
+        # With the link gone, the same undo works.
+        os.remove(str(self.drive / "Old stuff"))
+        away.rename(self.drive / "Old stuff")
+        code, output = self.layout("undo")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.drive / "Papers" / "a.txt").read_text(encoding="utf-8"), "a")
+
+    def test_undo_puts_no_folder_back_through_a_link(self):
+        outside = self.elsewhere()
+        code, output = self.layout("apply", "--changes", self.changes([{"move": "Client work/Acme", "into": "Documents"}]), "--only", "1")
+        self.assertEqual(code, 0, output)
+        (self.drive / "Client work").rename(self.drive / "Client work kept")
+        self.link("Client work", outside)                                       # the place the folder came from now leads outside
+        before = self.beside()
+        for extra in (["--dry-run"], []):
+            code, output = self.layout("undo", *extra)
+            self.assertEqual(code, 1, output)
+            self.assertIn("The last change can't be undone, so both places were left as they are:", output)
+            self.assertIn("- `Client work/Acme` is inside `Client work`, which is a link.", output)
+            self.assertEqual(self.beside(), before)
+        self.assertTrue((self.drive / "Documents" / "Acme" / "notes.txt").is_file())
+        self.assertEqual(sorted(path.name for path in outside.iterdir()), ["outside.txt", "sub"])
+        # The other way round: the folder it was moved into now leads outside.
+        os.remove(str(self.drive / "Client work"))
+        (self.drive / "Client work kept").rename(self.drive / "Client work")
+        away = self.tmp / "Moved away"
+        (self.drive / "Documents").rename(away)
+        self.link("Documents", away)
+        before = self.beside()
+        code, output = self.layout("undo")
+        self.assertEqual(code, 1, output)
+        self.assertIn("- `Documents/Acme` is inside `Documents`, which is a link.", output)
+        self.assertEqual(self.beside(), before)
+        self.assertTrue((away / "Acme" / "notes.txt").is_file())
+        # With the link gone, the same undo works.
+        os.remove(str(self.drive / "Documents"))
+        away.rename(self.drive / "Documents")
+        code, output = self.layout("undo")
+        self.assertEqual(code, 0, output)
+        self.assertTrue((self.drive / "Client work" / "Acme" / "notes.txt").is_file())
 
     def test_the_owners_home_folder_is_never_organized(self):
         (self.fake_home / "Desktop").mkdir()
@@ -3078,6 +3469,57 @@ class TidyTests(Base):
         self.assertEqual(code, expect, output)
         return output
 
+    def hand_made_draft(self):
+        """A draft written straight into the drafts folder. No snapshot was run, so nothing holds the old text."""
+        self.draft.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.draft, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(self.tidied(self.handoff.read_text(encoding="utf-8")))
+
+    def copies(self):
+        folder = self.home / "_workspace" / "snapshots" / "91.01"
+        return sorted(folder.iterdir()) if folder.is_dir() else []
+
+    MARKER = "- MARKER-7f3a: the domain expires in May."
+
+    def marked(self):
+        """A hand-off with a line that its hand-made draft drops. Returns the text a tidy-up would replace."""
+        self.hand_made_draft()
+        self.rewrite(lambda text: text.replace("- Nothing yet.", self.MARKER), self.handoff)
+        return self.handoff.read_bytes()
+
+    def link_or_skip(self, target, link, hard=False):
+        """A link at `link` that leads to `target`. Where the system doesn't allow one, the test is skipped."""
+        link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if hard:
+                os.link(str(target), str(link))
+            else:
+                os.symlink(str(target), str(link), target_is_directory=Path(target).is_dir())
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("this system doesn't allow links here")
+
+    def named_copy(self, output):
+        """The kept copy that a finished tidy-up names, as a path."""
+        return self.home / re.search(r"The hand-off as it was: `([^`]+)`\.", output).group(1)
+
+    @contextlib.contextmanager
+    def copy_lost_in_the_write(self):
+        """While this holds, every kept copy is overwritten at the moment the hand-off is replaced, once."""
+        real_replace, lost = os.replace, []
+
+        def replace(source, target, *args, **kwargs):
+            real_replace(source, target, *args, **kwargs)
+            if str(target) == str(self.handoff) and not lost:
+                lost.append(True)
+                for copy in self.copies():
+                    copy.write_bytes(b"not the old hand-off\n")
+
+        os.replace = replace
+        try:
+            yield lost
+        finally:
+            os.replace = real_replace
+
     def test_snapshot_makes_a_draft_and_its_dry_run_writes_nothing(self):
         before = manifest(self.home)
         code, output = run("snapshot", "91.01", "--dry-run", "--home", self.home)
@@ -3154,11 +3596,15 @@ class TidyTests(Base):
         self.assertIn("changed after the before and after was shown", self.write("000000", expect=1))
         shown = self.code_of(self.preview())
         self.rewrite(lambda text: text.replace("Book the photographer.", "Book the photographer and the venue."))
+        before = manifest(self.home)
         self.assertIn("changed after the before and after was shown", self.write(shown, expect=1))
         self.assertEqual(self.handoff.read_bytes(), old)
+        self.assertEqual(manifest(self.home), before)                   # a refusal writes nothing: no hand-off, no copy
         shown = self.code_of(self.preview())
         self.rewrite(lambda text: text.replace("**Main files:** none yet", "**Main files:** sitemap.pdf"), self.handoff)
+        before = manifest(self.home)
         self.assertIn("changed after the before and after was shown", self.write(shown, expect=1))
+        self.assertEqual(manifest(self.home), before)
         self.assertTrue(self.draft.is_file())
         self.write(self.code_of(self.preview()))
         self.assertIn("Book the photographer and the venue.", self.handoff.read_text(encoding="utf-8"))
@@ -3191,6 +3637,403 @@ class TidyTests(Base):
         self.assertEqual([finding for finding in self.check()[1]["findings"] if finding["severity"] == "error"], [])
         self.assertNotIn("HND017", self.rules())
         self.assertIn("There is no draft for 91.01 yet.", self.preview(expect=1))
+
+    def test_tidy_keeps_the_text_it_replaces_when_no_snapshot_was_run(self):
+        old = self.handoff.read_bytes()
+        self.hand_made_draft()
+        self.assertEqual(self.copies(), [])
+        output = self.write(self.code_of(self.preview()))
+        self.assertNotEqual(self.handoff.read_bytes(), old)
+        kept = self.copies()
+        self.assertEqual([path.name for path in kept], ["20260301-000000-HANDOFF.md"])     # the name snapshot gives
+        self.assertEqual(kept[0].read_bytes(), old)                                        # byte for byte
+        self.assertEqual(ws.kept_copies(ws.Home(self.home), "91.01"), kept)
+        self.assertIn("The hand-off as it was: `_workspace/snapshots/91.01/20260301-000000-HANDOFF.md`.", output)
+        self.assertIn("where the copy of the old hand-off is", output)
+        self.assertEqual([finding for finding in self.check()[1]["findings"] if finding["severity"] == "error"], [])
+
+    def test_tidy_keeps_the_text_it_replaces_when_the_snapshot_is_older(self):
+        first = self.handoff.read_bytes()
+        self.start()                                                    # the kept copy holds the hand-off as it was then
+        self.rewrite(lambda text: text.replace("**Main files:** none yet", "**Main files:** sitemap.pdf"), self.handoff)
+        second = self.handoff.read_bytes()                              # the hand-off moved on after the snapshot
+        with open(self.draft, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(self.tidied(second.decode("utf-8")))           # and a new draft was made from it
+        output = self.write(self.code_of(self.preview()))
+        kept = {path.name: path.read_bytes() for path in self.copies()}
+        self.assertEqual(kept, {"20260301-000000-HANDOFF.md": first, "20260301-000000-2-HANDOFF.md": second})
+        self.assertIn("The hand-off as it was: `_workspace/snapshots/91.01/20260301-000000-2-HANDOFF.md`.", output)
+        self.assertNotIn("20260301-000000-HANDOFF.md", output)          # the older copy isn't the text that was replaced
+
+    def test_tidy_refuses_and_writes_nothing_when_the_copy_cant_be_kept(self):
+        old = self.handoff.read_bytes()
+        self.hand_made_draft()
+        new = self.draft.read_bytes()
+        shown = self.code_of(self.preview())
+        blocker = self.home / "_workspace" / "snapshots"
+        blocker.write_text("a file where the folder of copies belongs\n", encoding="utf-8")
+        before = manifest(self.home)
+        output = self.write(shown, expect=1)
+        self.assertIn("couldn't be kept", output)
+        self.assertIn("The hand-off and its draft are as they were.", output)
+        self.assertIn("**Next:**", output)
+        self.assertNotIn("fault", output)
+        self.assertEqual(manifest(self.home), before)                   # nothing at all was written
+        blocker.unlink()
+
+        class Handle:
+            """A file that takes part of what is written to it: a full disk, or a write that comes up short."""
+
+            def __init__(self, handle, fail):
+                self.handle, self.fail = handle, fail
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.handle.close()
+                return False
+
+            def write(self, body):
+                self.handle.write(body[:20])
+                if self.fail:
+                    raise OSError(28, "No space left on device")
+
+        real_open = open
+        for fail in (True, False):
+            def short(path, mode="r", *args, **kwargs):
+                handle = real_open(path, mode, *args, **kwargs)
+                return Handle(handle, fail) if "snapshots" in str(path) and "x" in mode else handle
+
+            before = manifest(self.home)
+            ws.open = short
+            try:
+                output = self.write(shown, expect=1)
+            finally:
+                del ws.open
+            self.assertIn("couldn't be kept", output)
+            self.assertNotIn("fault", output)
+            self.assertEqual(self.copies(), [])                         # and no half-written copy is left behind
+            self.assertEqual((self.handoff.read_bytes(), self.draft.read_bytes()), (old, new))
+            self.assertEqual(manifest(self.home), before)               # nor a folder that this try made
+        self.write(shown)                                               # the code still holds once the copy can be kept
+        self.assertEqual([path.read_bytes() for path in self.copies()], [old])
+        self.assertEqual(self.handoff.read_bytes(), new)
+
+    def test_a_link_to_the_hand_off_is_no_kept_copy(self):
+        old = self.marked()
+        link = self.home / "_workspace" / "snapshots" / "91.01" / "20990101-000000-HANDOFF.md"
+        self.link_or_skip(self.handoff, link)
+        output = self.write(self.code_of(self.preview()))
+        self.assertNotIn(self.MARKER.encode("utf-8"), self.handoff.read_bytes())           # the draft was written
+        kept = ws.kept_copies(ws.Home(self.home), "91.01")
+        self.assertEqual([path.read_bytes() for path in kept], [old])                      # and the old text is in a file of its own
+        self.assertEqual(self.named_copy(output), kept[0])
+        self.assertTrue(kept[0].is_file() and not kept[0].is_symlink())
+        self.assertTrue(link.is_symlink())                                                 # the link was left as it is
+
+    def test_a_link_to_the_draft_is_no_kept_copy(self):
+        self.start()
+        self.rewrite(self.tidied)
+        mine = self.draft.read_bytes()
+        link = self.home / "_workspace" / "snapshots" / "91.01" / "20990101-000000-HANDOFF.md"
+        self.link_or_skip(self.draft, link)
+        os.environ["AGENT_WORKSPACE_NOW"] = "2026-03-02"
+        output = self.start()                                           # a link that shows the draft doesn't prove the draft untouched
+        self.assertEqual(self.draft.read_bytes(), mine)
+        self.assertIn("A rewritten draft is waiting", output)
+        self.assertNotIn(link, ws.kept_copies(ws.Home(self.home), "91.01"))
+        old = self.handoff.read_bytes()
+        output = self.write(self.code_of(self.preview()))
+        self.assertNotEqual(self.named_copy(output), link)
+        self.assertEqual(self.named_copy(output).read_bytes(), old)
+        self.assertEqual(self.handoff.read_bytes(), mine)
+
+    def test_a_hard_link_to_the_hand_off_is_not_used_as_its_copy(self):
+        old = self.marked()
+        twin = self.home / "_workspace" / "snapshots" / "91.01" / "20990101-000000-HANDOFF.md"
+        self.link_or_skip(self.handoff, twin, hard=True)
+        output = self.write(self.code_of(self.preview()))
+        fresh = [path for path in self.copies() if path != twin]
+        self.assertEqual([path.read_bytes() for path in fresh], [old])                     # a new copy of its own was written
+        self.assertFalse(os.path.samefile(str(fresh[0]), str(twin)))
+        self.assertEqual(self.named_copy(output), fresh[0])
+        self.assertEqual(fresh[0].read_bytes(), old)                                       # and it holds the old text after the write
+
+    def test_tidy_refuses_a_folder_of_copies_that_is_a_link(self):
+        outside = self.tmp / "Elsewhere"
+        outside.mkdir()
+        self.rewrite(lambda text: text.replace("- Nothing yet.", self.MARKER), self.handoff)
+        self.draft.parent.mkdir(parents=True)
+        with open(self.draft, "w", encoding="utf-8", newline="\n") as handle:      # this draft also moves a log line to the log file
+            handle.write(self.tidied(self.handoff.read_text(encoding="utf-8")).replace(self.LOG + "\n", "").replace(
+                "## How to continue\n\n", "## How to continue\n\n- Older log lines are in `HANDOFF-log.md`.\n"))
+        shown = self.code_of(self.preview())
+        records = self.home / "_workspace"
+
+        def refused(name, reason):
+            before = manifest(self.tmp)
+            output = self.write(shown, expect=1)
+            self.assertIn(reason, output)
+            self.assertIn("nothing was changed", output)
+            self.assertNotIn("fault", output)
+            self.assertEqual(manifest(self.tmp), before)                # the hand-off, the draft, the log, and the folder outside
+            self.assertFalse(self.log_file.exists())
+            self.assertIn(reason, self.preview(expect=1))               # the dry run says so before anyone approves
+
+        for name in ("snapshots/91.01", "snapshots"):
+            link = records / name
+            self.link_or_skip(outside, link)
+            refused(name, "`_workspace/%s` is a link." % name)
+            if name == "snapshots":                                     # a way out that doesn't show as a link is refused as well
+                ws.os = no_link_shows()
+                try:
+                    refused(name, "`_workspace/snapshots/91.01` leads outside the workspace.")
+                finally:
+                    ws.os = os
+            os.remove(str(link))
+            if (records / "snapshots").is_dir():
+                (records / "snapshots").rmdir()
+        moved = self.tmp / "Records"
+        records.rename(moved)
+        self.link_or_skip(moved, records)
+        refused("", "`_workspace` is a link.")
+        os.remove(str(records))
+        moved.rename(records)
+        output = self.write(shown)                                      # with real folders, the same code writes
+        self.assertIn(self.MARKER.encode("utf-8"), self.named_copy(output).read_bytes())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_snapshot_refuses_a_folder_of_copies_that_is_a_link(self):
+        outside = self.tmp / "Elsewhere"
+        outside.mkdir()
+        self.link_or_skip(outside, self.home / "_workspace" / "snapshots")
+        before = manifest(self.tmp)
+        for extra in (["--dry-run"], []):
+            code, output = run("snapshot", "91.01", *extra, "--home", self.home)
+            self.assertEqual(code, 1, output)
+            self.assertIn("`_workspace/snapshots` is a link.", output)
+            self.assertNotIn("fault", output)
+            self.assertEqual(manifest(self.tmp), before)                # no copy outside, and no draft
+
+    def test_a_copy_that_does_not_survive_the_write_is_kept_again(self):
+        self.start()
+        self.rewrite(self.tidied)
+        old, new = self.handoff.read_bytes(), self.draft.read_bytes()
+        shown = self.code_of(self.preview())
+        with self.copy_lost_in_the_write():
+            output = self.write(shown)
+        self.assertEqual(self.named_copy(output).name, "20260301-000000-2-HANDOFF.md")     # a second copy, made after the write
+        self.assertEqual(self.named_copy(output).read_bytes(), old)
+        self.assertEqual(self.handoff.read_bytes(), new)
+
+    def write_with_no_copy_left(self, beside="works"):
+        """Write a rewritten draft while the kept copy is spoiled in the write and no new copy can be kept. `beside` says
+        what happens to a file for the old text beside the hand-off: it works, it is refused, or it comes up short.
+        Returns (exit code, output, old text, new text). What holds for every such run is checked here."""
+        self.start()
+        self.rewrite(self.tidied)
+        old, new = self.handoff.read_bytes(), self.draft.read_bytes()
+        shown = self.code_of(self.preview())
+        apart = {os.path.relpath(str(path), str(self.tmp))
+                 for path in [self.handoff, self.draft, self.log_file] + self.copies()}
+        before = manifest(self.tmp)
+        real_open, real_mkstemp, real_fdopen = open, tempfile.mkstemp, os.fdopen
+
+        def refused(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        with self.copy_lost_in_the_write() as lost:
+            def full(path, mode="r", *args, **kwargs):                  # once the copy is lost, no new one can be kept
+                if lost and "snapshots" in str(path) and "x" in mode:
+                    raise OSError(28, "No space left on device")
+                return real_open(path, mode, *args, **kwargs)
+
+            ws.open = full
+            if beside == "refused":
+                tempfile.mkstemp = refused
+            if beside == "short":
+                os.fdopen = lambda fd, *args, **kwargs: Short(real_fdopen(fd, *args, **kwargs))
+            try:
+                code, output = run("tidy", "91.01", "--shown", shown, "--home", self.home)
+            finally:
+                del ws.open
+                tempfile.mkstemp, os.fdopen = real_mkstemp, real_fdopen
+        after = manifest(self.tmp)
+        self.assertNotIn("fault", output)
+        self.assertTrue(self.handoff.is_file() and not self.handoff.is_symlink())           # the hand-off is always there
+        self.assertEqual(self.handoff.read_bytes(), new)                                    # and it is never moved back
+        self.assertEqual({path: after.get(path) for path in before if path not in apart},   # whatever was there before is as it was
+                         {path: digest for path, digest in before.items() if path not in apart})
+        return code, output, old, new
+
+    def beside_the_hand_off(self):
+        return sorted(path for path in self.project().iterdir() if path.name.startswith("HANDOFF-old-"))
+
+    def test_the_old_text_goes_beside_the_hand_off_when_no_copy_can_be_kept(self):
+        code, output, old, new = self.write_with_no_copy_left()
+        self.assertEqual(code, 0, output)
+        made = self.beside_the_hand_off()
+        self.assertEqual(len(made), 1, made)
+        self.assertRegex(made[0].name, r"^HANDOFF-old-.+\.md$")
+        self.assertTrue(made[0].is_file() and not made[0].is_symlink())
+        self.assertEqual(made[0].read_bytes(), old)                                         # byte for byte
+        self.assertIn("The old text is in `91_Projects/91.01_Website-relaunch/%s`" % made[0].name, output)
+        self.assertIn("couldn't be kept in `_workspace/snapshots/91.01/` (No space left on device)", output)
+        self.assertIn("Tell the owner at once", output)
+        self.assertNotIn("The hand-off as it was", output)                                  # no kept copy is named: none holds it
+        self.assertFalse(self.draft.exists())
+        self.assertFalse((self.project() / "HANDOFF.md.part").exists())
+
+    def test_a_file_named_like_a_part_of_the_hand_off_is_left_alone(self):
+        part = self.project() / "HANDOFF.md.part"
+        part.write_bytes(b"someone's own notes\n")
+        code, output, old, new = self.write_with_no_copy_left()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(part.read_bytes(), b"someone's own notes\n")
+        self.assertEqual(self.beside_the_hand_off()[0].read_bytes(), old)
+
+    def test_a_link_named_like_a_part_of_the_hand_off_is_never_followed(self):
+        outside = self.tmp / "Elsewhere"
+        outside.mkdir()
+        for hard in (False, True):
+            canary = outside / ("canary-%s.txt" % hard)
+            canary.write_bytes(b"a document of the owner's\n")
+            part = self.project() / "HANDOFF.md.part"
+            self.link_or_skip(canary, part, hard=hard)
+            code, output, old, new = self.write_with_no_copy_left()
+            self.assertEqual(code, 0, output)
+            self.assertEqual(canary.read_bytes(), b"a document of the owner's\n")
+            self.assertEqual(part.is_symlink(), not hard)                                   # the link is still what it was
+            self.assertTrue(os.path.samefile(str(part), str(canary)))
+            self.assertTrue(any(path.read_bytes() == old for path in self.beside_the_hand_off()))
+            os.remove(str(part))
+
+    def no_file_holds_the_old_text(self, beside):
+        code, output, old, new = self.write_with_no_copy_left(beside)
+        self.assertEqual(code, 1, output)
+        self.assertIn("`91_Projects/91.01_Website-relaunch/HANDOFF.md` holds the new text.", output)
+        self.assertIn("No file holds the old text.", output)
+        self.assertIn(old.decode("utf-8"), output)                                          # so it is printed, in full
+        self.assertIn("save the text above to a file", output)
+        self.assertEqual(self.beside_the_hand_off(), [])                                    # no half-written file is left
+        self.assertFalse(self.draft.exists())
+
+    def test_the_old_text_is_printed_when_no_file_can_hold_it(self):
+        self.no_file_holds_the_old_text("refused")
+
+    def test_the_old_text_is_printed_when_its_file_comes_up_short(self):
+        self.no_file_holds_the_old_text("short")
+
+    OWN = b"someone's own file\n"
+
+    def old_temp_names(self):
+        """The fixed names five writes used to go through, each beside the file it was for."""
+        records = self.home / "_workspace"
+        return {"settings": records / "settings.json.new", "status": self.home / "STATUS.md.new",
+                "findings": records / "findings.json.new", "plan": records / "layout-plan.json.new",
+                "draft": records / "drafts" / "91.01-HANDOFF.md.part", "log": self.project() / "HANDOFF-log.md.part"}
+
+    def every_whole_write(self):
+        """Run the five writes: the settings, a routine's two files, the kept plan, a draft, and the log file of a tidy-up."""
+        (self.drive / "Old stuff").mkdir()
+        changes = self.tmp / "changes.json"
+        changes.write_text(json.dumps({"changes": [{"rename": "Old stuff", "to": "10_Old-stuff"}]}), encoding="utf-8")
+        for argv, codes in ((["group", "add", "--name", "Clients", "--about", "One folder for each client."], (0,)),
+                            (["routine", "run", "--kind", "daily", "--runner", "manual"], (0, 10)),
+                            (["layout", "plan", "--changes", changes], (0,)), (["snapshot", "91.01"], (0,))):
+            code, output = run(*argv, "--home", self.home)
+            self.assertIn(code, codes, output)
+        self.rewrite(lambda text: self.tidied(text).replace(self.LOG + "\n", "").replace(
+            "## How to continue\n\n", "## How to continue\n\n- Older log lines are in `HANDOFF-log.md`.\n"))
+        self.write(self.code_of(self.preview()))
+        records = self.home / "_workspace"
+        self.assertIn("Clients", (records / "settings.json").read_text(encoding="utf-8"))  # and each one did its work
+        self.assertIn("agent-workspace-setup:status", (self.home / "STATUS.md").read_text(encoding="utf-8"))
+        self.assertTrue((records / "findings.json").is_file() and (records / "layout-plan.json").is_file())
+        self.assertIn(self.LOG, self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual([path for path in self.home.rglob("*") if path.name.endswith(".tmp")], [])
+
+    def test_a_file_at_an_old_temp_name_is_left_alone(self):
+        names = self.old_temp_names()
+        for path in names.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.OWN)
+        settings = self.home / "_workspace" / "settings.json"
+        os.chmod(str(settings), 0o640)
+        was = settings.stat().st_mode
+        plain = self.tmp / "plain.txt"
+        plain.write_text("made the plain way\n", encoding="utf-8")
+        self.every_whole_write()
+        harmed = [name for name, path in names.items()
+                  if path.is_symlink() or not path.is_file() or path.read_bytes() != self.OWN]
+        self.assertEqual(harmed, [])
+        self.assertEqual(settings.stat().st_mode, was)                 # a file that was there keeps its mode
+        for made in (self.home / "STATUS.md", self.home / "_workspace" / "layout-plan.json", self.log_file):
+            self.assertEqual(made.stat().st_mode, plain.stat().st_mode, made.name)         # a new one gets the usual mode
+
+    def test_a_link_at_an_old_temp_name_is_never_followed(self):
+        outside = self.tmp / "Elsewhere"
+        outside.mkdir()
+        names = self.old_temp_names()
+        canaries = {}
+        for name in ("status", "log"):
+            canaries[name] = outside / ("canary-%s.txt" % name)
+            canaries[name].write_bytes(self.OWN)
+            self.link_or_skip(canaries[name], names[name])
+        self.every_whole_write()
+        for name, canary in canaries.items():
+            self.assertEqual(canary.read_bytes(), self.OWN, name)
+            self.assertTrue(names[name].is_symlink() and os.path.samefile(str(names[name]), str(canary)), name)
+        for final in (self.home / "STATUS.md", self.log_file):
+            self.assertTrue(final.is_file() and not final.is_symlink(), final.name)
+
+    def test_a_write_that_fails_leaves_the_file_as_it_was(self):
+        settings = self.home / "_workspace" / "settings.json"
+        real_fdopen = os.fdopen
+
+        class Full(Short):
+            def write(self, body):
+                self.handle.write(body[:20])
+                raise OSError(28, "No space left on device")
+
+        for kind in (Full, Short):                                      # an error halfway, then a short write with no error
+            before = manifest(self.home)
+            os.fdopen = lambda fd, *args, **kwargs: kind(real_fdopen(fd, *args, **kwargs))
+            try:
+                with self.assertRaises(OSError):
+                    ws.write_whole(settings, "a text that is longer than what gets through\n")
+                with self.assertRaises(OSError):
+                    ws.write_whole(self.home / "_workspace" / "new-file.json", b'{"a file": "that is not there yet"}\n')
+            finally:
+                os.fdopen = real_fdopen
+            self.assertEqual(manifest(self.home), before)               # the file as it was, and no temp file beside it
+
+    def test_a_change_made_just_before_the_write_is_refused(self):
+        self.start()
+        self.rewrite(self.tidied)
+        real_lock = ws.lock
+        for path, earlier, later in ((self.handoff, "**Main files:** none yet", "**Main files:** sitemap.pdf"),
+                                     (self.draft, "Book the photographer.", "Book the photographer and the venue.")):
+            shown = self.code_of(self.preview())
+
+            @contextlib.contextmanager
+            def late(home, path=path, earlier=earlier, later=later):
+                with real_lock(home):
+                    self.rewrite(lambda text: text.replace(earlier, later), path)   # another session writes after the code was checked
+                    yield
+
+            ws.lock = late
+            try:
+                output = self.write(shown, expect=1)
+            finally:
+                ws.lock = real_lock
+            self.assertIn("changed after the before and after was shown", output)
+            self.assertIn("Run tidy 91.01 --dry-run", output)
+            self.assertIn(later, path.read_text(encoding="utf-8"))      # what the other session wrote is still there
+            self.assertTrue(self.draft.is_file())
+            self.assertEqual(len(self.copies()), 1)                     # only the copy that snapshot kept
+        self.assertNotIn("Book the photographer", self.handoff.read_text(encoding="utf-8"))    # the draft was never written
 
     def test_a_draft_that_breaks_the_hand_off_is_refused(self):
         self.start()
@@ -3355,6 +4198,34 @@ class TidyTests(Base):
         self.rewrite(self.tidied)
         self.write(self.code_of(self.preview()))
         self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["skill_version"], "0.6.1")
+
+
+class SnapshotToolTests(unittest.TestCase):
+    """The tool that builds the public copy of this repo searches each file for private text. The tool stays out of that copy."""
+
+    TOOL = REPO / "tools" / "make_public_snapshot.py"
+
+    def setUp(self):
+        if not self.TOOL.is_file():
+            self.skipTest("the snapshot tool isn't part of the public repo")
+        tool_spec = importlib.util.spec_from_file_location("make_public_snapshot", self.TOOL)
+        self.tool = importlib.util.module_from_spec(tool_spec)
+        tool_spec.loader.exec_module(self.tool)
+        self.folder = Path(tempfile.mkdtemp(prefix="aws-test-")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.folder), ignore_errors=True)
+
+    def hits(self, line):
+        """What the leak search finds in a one-line file, as (the kind of private text, the text itself)."""
+        (self.folder / "README.md").write_text(line + "\n", encoding="utf-8")
+        return [(label, found) for _, _, label, found in self.tool.find_leaks(self.folder, ["README.md"])]
+
+    def test_a_decision_number_from_ten_upward_is_caught_at_any_length(self):
+        # The numbers are put together here, so this file holds none that the search would catch in the public copy.
+        for digits in ("001", "009", "1", "9", "0009"):
+            self.assertEqual(self.hits("Recorded as D-" + digits + "."), [], digits)          # the skill's own examples
+        for digits in ("010", "099", "100", "1000", "10", "0100", "12345"):
+            self.assertEqual(self.hits("Recorded as D-" + digits + "."), [("a private project reference", "D-" + digits)], digits)
+        self.assertEqual(self.hits("See (D-" + "123" + ", D-" + "456" + ")."), [("a private project reference", "D-" + "123")])
 
 
 class PackageTests(unittest.TestCase):
